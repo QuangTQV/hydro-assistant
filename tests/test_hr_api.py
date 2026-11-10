@@ -14,7 +14,15 @@ from hydro.adapters.audit_log import events_between
 from hydro.adapters.database import Database
 from hydro.api.app import create_app
 from hydro.api.auth import current_user
-from hydro.api.deps import get_attendance, get_classifier, get_database, get_hr_catalog
+from hydro.api.deps import (
+    get_attendance,
+    get_classifier,
+    get_database,
+    get_expander,
+    get_hr_catalog,
+    get_retriever,
+    get_writer,
+)
 from hydro.config import Settings
 from hydro.models.auth import User
 from hydro.models.hr import HrIntent, LeaveBalance
@@ -168,6 +176,10 @@ def test_hr_ask_records_answer_id_and_self_service_flag(database: Database) -> N
     assert isinstance(app, FastAPI)
     app.dependency_overrides[get_classifier] = Classifier
     app.dependency_overrides[get_attendance] = Attendance
+    # The policy branch is not used here; no model provider is configured in CI.
+    app.dependency_overrides[get_retriever] = object
+    app.dependency_overrides[get_writer] = object
+    app.dependency_overrides[get_expander] = lambda: None
     answer = client.post("/api/hr/ask", json={"question": "Tôi còn mấy ngày phép?"}).json()
     assert answer["kind"] == "personal" and len(answer["answer_id"]) == 32
     with database.tenant(tenant) as connection:
