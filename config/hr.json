@@ -1,0 +1,12 @@
+{
+  "departments": [
+    {"code": "tchc", "name": "Phòng Tổ chức – Hành chính", "handler_role": "can_bo_tchc"}
+  ],
+  "categories": [
+    {"code": "nghi_phep", "name": "Đăng ký hoặc điều chỉnh nghỉ phép", "department": "tchc", "sla_days": 2},
+    {"code": "cham_cong", "name": "Điều chỉnh chấm công", "department": "tchc", "sla_days": 2},
+    {"code": "che_do", "name": "Chế độ, chính sách", "department": "tchc", "sla_days": 5},
+    {"code": "giay_to", "name": "Xác nhận giấy tờ", "department": "tchc", "sla_days": 3},
+    {"code": "tu_van", "name": "Cần cán bộ TCHC tư vấn trực tiếp", "department": "tchc", "sla_days": 2}
+  ]
+}

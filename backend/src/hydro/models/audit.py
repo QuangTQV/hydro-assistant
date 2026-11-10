@@ -1,8 +1,6 @@
 """Append-only audit trail entries with a hash chain for tamper evidence."""
 
-from datetime import datetime
-
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 type AuditValue = str | int | float | bool
 
@@ -14,7 +12,7 @@ class AuditEvent(BaseModel):
     actor_id: str
     action: str = Field(min_length=1)
     resource: str
-    at: datetime
+    at: AwareDatetime
     details: dict[str, AuditValue] = Field(default_factory=dict)
 
 

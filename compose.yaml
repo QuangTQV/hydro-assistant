@@ -14,7 +14,7 @@ services:
       interval: 5s
       retries: 20
   qdrant:
-    image: qdrant/qdrant:v1.15.4
+    image: qdrant/qdrant:v1.20.0
     ports: ["127.0.0.1:6333:6333"]
     volumes: ["qdrantdata:/qdrant/storage"]
   redis:
@@ -32,12 +32,54 @@ services:
     volumes: ["miniodata:/data"]
   keycloak:
     image: quay.io/keycloak/keycloak:26.2
-    command: ["start-dev"]
+    # Imports deploy/keycloak/hydro-realm.json (MFA required for every account) on first start.
+    command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Configure KEYCLOAK_ADMIN_PASSWORD}
     ports: ["127.0.0.1:8080:8080"]
+    volumes: ["./deploy/keycloak:/opt/keycloak/data/import:ro"]
+  # Application services: `docker compose --profile app up -d --build`.
+  api: &app
+    profiles: ["app"]
+    build: .
+    env_file: .env
+    environment: &app-env
+      HYDRO_QDRANT_URL: http://qdrant:6333
+      HYDRO_REDIS_URL: redis://redis:6379/0
+      HYDRO_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      HYDRO_STORAGE_ROOT: /app/storage
+      HYDRO_PDF_FONT_PATH: /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+    volumes: ["appstorage:/app/storage"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports: ["127.0.0.1:8000:8000"]
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    ports: []
+    restart: "no"
+  worker:
+    <<: *app
+    command: ["celery", "-A", "hydro.workers.celery_app:celery_app", "worker", "--concurrency", "2"]
+    ports: []
+  beat:
+    <<: *app
+    command: ["celery", "-A", "hydro.workers.celery_app:celery_app", "beat", "--schedule", "/app/storage/celerybeat-schedule"]
+    ports: []
+  web:
+    profiles: ["app"]
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_OIDC_AUTHORITY: http://127.0.0.1:8080/realms/hydro
+    environment:
+      HYDRO_API_URL: http://api:8000
+    depends_on: [api]
+    ports: ["127.0.0.1:3000:3000"]
 volumes:
+  appstorage:
   pgdata:
   qdrantdata:
   redisdata:

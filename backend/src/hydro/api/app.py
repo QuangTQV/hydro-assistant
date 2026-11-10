@@ -1,45 +1,23 @@
-"""HTTP API. Routes only: business rules live in services, IO in adapters."""
+"""HTTP application: routes only; business rules live in services, IO in adapters."""
 
-import logging
-import time
-from functools import lru_cache
-from typing import Annotated
+from fastapi import FastAPI
+from pydantic import BaseModel
 
-from fastapi import Depends, FastAPI, HTTPException, status
-from pydantic import BaseModel, Field
-from qdrant_client import QdrantClient
-
-from hydro.adapters.embeddings import Embedder, EmbeddingError
-from hydro.adapters.llm import GatewayAnswerWriter, LlmError
-from hydro.adapters.vector_index import ChunkIndex, HybridRetriever
-from hydro.api.auth import current_user
-from hydro.config import Settings, get_settings
-from hydro.models.auth import User
-from hydro.models.knowledge import Answer
-from hydro.services.knowledge import AnswerWriter, Retriever, answer_question
-
-logger = logging.getLogger(__name__)
+from hydro.api import channels, documents, hr, knowledge, kpi, operations
+from hydro.api.deps import CurrentUser, SettingsDep
+from hydro.services.knowledge import user_scope
 
 
-class AskRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=4000)
-
-
-@lru_cache
-def get_retriever() -> Retriever:
-    settings = get_settings()
-    client = QdrantClient(
-        url=settings.qdrant_url,
-        api_key=settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None,
-    )
-    embedder = Embedder(settings)
-    index = ChunkIndex(client, settings.qdrant_collection, embedder.dimension)
-    return HybridRetriever(embedder, index, settings.retrieval_prefetch)
-
-
-@lru_cache
-def get_writer() -> AnswerWriter:
-    return GatewayAnswerWriter(get_settings())
+class Profile(BaseModel):
+    id: str
+    name: str
+    roles: list[str]
+    employee_id: str | None
+    can_upload_documents: bool
+    can_approve_documents: bool
+    can_load_reports: bool
+    can_view_kpi: bool
+    knowledge_groups: list[str]
 
 
 def create_app() -> FastAPI:
@@ -49,43 +27,28 @@ def create_app() -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.post("/api/knowledge/ask")
-    def ask(
-        request: AskRequest,
-        user: Annotated[User, Depends(current_user)],
-        settings: Annotated[Settings, Depends(get_settings)],
-        retriever: Annotated[Retriever, Depends(get_retriever)],
-        writer: Annotated[AnswerWriter, Depends(get_writer)],
-    ) -> Answer:
-        if len(request.question) > settings.question_max_chars:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Câu hỏi quá dài")
-        started = time.perf_counter()
-        try:
-            answer = answer_question(
-                request.question,
-                user,
-                settings.role_groups,
-                retriever,
-                writer,
-                settings.retrieval_limit,
-            )
-        except (EmbeddingError, LlmError) as exc:
-            logger.exception("knowledge answer failed", extra={"user_id": user.id})
-            raise HTTPException(
-                status.HTTP_503_SERVICE_UNAVAILABLE, "Dịch vụ AI tạm thời không phản hồi"
-            ) from exc
-        # The question text is not logged: it can hold personal data.
-        logger.info(
-            "knowledge answer",
-            extra={
-                "user_id": user.id,
-                "status": answer.status,
-                "points": len(answer.points),
-                "seconds": round(time.perf_counter() - started, 3),
-            },
+    @app.get("/api/me")
+    def me(user: CurrentUser, settings: SettingsDep) -> Profile:
+        """Who is signed in and which screens their roles open (the UI hides, the API enforces)."""
+        roles = user.roles
+        return Profile(
+            id=user.id,
+            name=user.name,
+            roles=sorted(roles),
+            employee_id=user.employee_id,
+            can_upload_documents=settings.document_admin_role in roles,
+            can_approve_documents=settings.document_approver_role in roles,
+            can_load_reports=settings.operations_input_role in roles,
+            can_view_kpi=bool(roles & set(settings.kpi_roles)),
+            knowledge_groups=sorted(user_scope(user, settings.role_groups).groups),
         )
-        return answer
 
+    app.include_router(knowledge.router)
+    app.include_router(documents.router)
+    app.include_router(operations.router)
+    app.include_router(hr.router)
+    app.include_router(kpi.router)
+    app.include_router(channels.router)
     return app
 
 

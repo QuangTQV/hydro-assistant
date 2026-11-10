@@ -40,3 +40,63 @@ def test_withdrawn_document_disappears_from_search() -> None:
     index.delete_document("default", "QT-VH-01")
     scope = SearchScope(tenant_id="default", groups=frozenset({"van_hanh"}))
     assert index.search("bạc hướng", [1.0, 0.0, 0.0, 0.0], scope, 5, 10) == []
+
+
+def test_neighbor_pages_follow_the_best_hits_without_duplicates() -> None:
+    from hydro.adapters.vector_index import with_neighbors
+    from hydro.models.documents import Chunk
+    from hydro.models.knowledge import RetrievedChunk
+
+    hits = [RetrievedChunk(chunk=chunk("a", page=5), score=1.0)]
+    hits.append(RetrievedChunk(chunk=chunk("b", page=6), score=0.5))
+
+    def neighbors(hit: RetrievedChunk, pages: list[int]) -> list[Chunk]:
+        return [chunk(f"p{p}", page=p) for p in pages]
+
+    result = with_neighbors(hits, neighbors, neighbor_pages=1, neighbor_hits=1, max_chunks=10)
+    assert [r.chunk.page for r in result] == [5, 4, 6]
+
+
+def test_chunks_on_pages_respects_scope() -> None:
+    index = _index()
+    allowed = SearchScope(tenant_id="default", groups=frozenset({"van_hanh"}))
+    other = SearchScope(tenant_id="default", groups=frozenset({"hanh_chinh"}))
+    assert [c.page for c in index.chunks_on_pages(allowed, "QT-VH-01", 1, [1, 2])] == [1, 2]
+    assert index.chunks_on_pages(other, "QT-VH-01", 1, [1, 2]) == []
+
+
+def test_neighbors_never_crowd_out_ranked_hits() -> None:
+    from hydro.adapters.vector_index import with_neighbors
+    from hydro.models.documents import Chunk
+    from hydro.models.knowledge import RetrievedChunk
+
+    hits = [
+        RetrievedChunk(chunk=chunk(f"h{p}", page=p, doc=doc), score=1.0)
+        for doc, p in [("QC", 6), ("QC", 19), ("KHI", 26), ("KHI", 27)]
+    ]
+
+    def neighbors(hit: RetrievedChunk, pages: list[int]) -> list[Chunk]:
+        return [chunk(f"n{p}", page=p, doc=hit.chunk.document_id) for p in pages]
+
+    result = with_neighbors(hits, neighbors, neighbor_pages=1, neighbor_hits=3, max_chunks=6)
+    pages = [(r.chunk.document_id, r.chunk.page) for r in result]
+    assert ("KHI", 26) in pages and ("KHI", 27) in pages
+    assert pages == [("QC", 6), ("QC", 5), ("QC", 7), ("QC", 19), ("KHI", 26), ("KHI", 27)]
+
+
+def test_other_parts_of_a_hit_page_are_added() -> None:
+    from hydro.adapters.vector_index import with_neighbors
+    from hydro.models.documents import Chunk
+    from hydro.models.knowledge import RetrievedChunk
+
+    second_part = chunk("(2) Sampling", page=26).model_copy(update={"id": "D:v1:p26:1", "part": 1})
+    first_part = chunk("(1) Preparation", page=26)
+
+    def neighbors(hit: RetrievedChunk, pages: list[int]) -> list[Chunk]:
+        assert 26 in pages
+        return [first_part, second_part]
+
+    result = with_neighbors(
+        [RetrievedChunk(chunk=second_part, score=1.0)], neighbors, 1, 1, max_chunks=5
+    )
+    assert [r.chunk.text for r in result] == ["(2) Sampling", "(1) Preparation"]

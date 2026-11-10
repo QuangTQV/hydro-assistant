@@ -8,9 +8,15 @@ from hydro.models.knowledge import (
     DraftCitation,
     DraftPoint,
     RetrievedChunk,
+    SearchPlan,
     SearchScope,
 )
-from hydro.services.knowledge import answer_question, context_message, user_scope
+from hydro.services.knowledge import (
+    answer_question,
+    context_message,
+    search_queries,
+    user_scope,
+)
 from tests.factories import chunk, user
 
 ROLE_GROUPS = {"truc_ca": ["van_hanh"], "hanh_chinh": ["hanh_chinh"]}
@@ -20,10 +26,12 @@ TEXT = "Khi nhiệt độ bạc hướng vượt 70 °C, giảm tải tổ máy 
 class FakeRetriever:
     def __init__(self, hits: list[Chunk]) -> None:
         self.hits = hits
-        self.queries: list[tuple[str, SearchScope]] = []
+        self.queries: list[tuple[list[str], SearchScope]] = []
 
-    def search(self, query: str, scope: SearchScope, limit: int) -> list[RetrievedChunk]:
-        self.queries.append((query, scope))
+    def search(
+        self, queries: Sequence[str], scope: SearchScope, limit: int
+    ) -> list[RetrievedChunk]:
+        self.queries.append((list(queries), scope))
         return [RetrievedChunk(chunk=c, score=1.0) for c in self.hits[:limit]]
 
 
@@ -60,8 +68,8 @@ def test_answer_flow_masks_question_and_searches_in_scope() -> None:
         8,
     )
     assert answer.status == "answered"
-    query, scope = retriever.queries[0]
-    assert "0912345678" not in query
+    queries, scope = retriever.queries[0]
+    assert all("0912345678" not in q for q in queries)
     assert scope.groups == frozenset({"van_hanh"})
 
 
@@ -82,3 +90,29 @@ def test_context_message_marks_documents_as_untrusted_blocks() -> None:
     message = context_message("Câu hỏi?", [chunk(TEXT)])
     assert message.startswith('<tai_lieu chunk_id="QT-VH-01:v1:p1:0" trang="1">')
     assert message.endswith("Câu hỏi: Câu hỏi?")
+
+
+class FakeExpander:
+    def expand(self, question: str) -> SearchPlan:
+        return SearchPlan(
+            vietnamese=question.upper(),
+            english="guide bearing temperature high",
+            keywords="x 0987654321",
+        )
+
+
+def test_expanded_queries_are_distinct_and_masked() -> None:
+    queries = search_queries("bạc hướng quá nhiệt", FakeExpander())
+    assert queries[0] == "bạc hướng quá nhiệt"
+    assert "guide bearing temperature high" in queries
+    assert len(queries) == 3
+    assert all("0987654321" not in q for q in queries)
+
+
+def test_reranked_order_ignores_unknown_ids_and_falls_back_when_empty() -> None:
+    from hydro.services.knowledge import reranked
+
+    hits = [RetrievedChunk(chunk=chunk(f"t{p}", page=p), score=1.0) for p in (1, 2, 3)]
+    ids = [h.chunk.id for h in hits]
+    assert [h.chunk.page for h in reranked(hits, [ids[2], "x", ids[0], ids[2]], 5)] == [3, 1]
+    assert [h.chunk.page for h in reranked(hits, [], 2)] == [1, 2]

@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections.abc import Sequence
+from datetime import UTC
 
 from hydro.models.audit import AuditEvent, AuditRecord
 
@@ -10,9 +11,10 @@ GENESIS_HASH = "0" * 64
 
 
 def event_hash(previous_hash: str, event: AuditEvent) -> str:
-    canonical = json.dumps(
-        event.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    )
+    # UTC with microseconds, so the hash survives a round trip through the database.
+    data = event.model_dump(mode="json")
+    data["at"] = event.at.astimezone(UTC).isoformat(timespec="microseconds")
+    canonical = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(f"{previous_hash}\n{canonical}".encode()).hexdigest()
 
 

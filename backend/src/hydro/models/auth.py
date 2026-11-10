@@ -10,3 +10,5 @@ class User(BaseModel):
     tenant_id: str
     name: str
     roles: frozenset[str]
+    # Employee code from the identity provider; personal HR data is looked up only by this.
+    employee_id: str | None = None

@@ -1,7 +1,9 @@
-"""Document ingestion workflow: read, mask if required, chunk, embed and index one approved PDF."""
+"""Document ingestion workflow: read, OCR, mask if required, chunk, embed and index one PDF."""
 
 import hashlib
 import logging
+from collections.abc import Sequence
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
@@ -12,9 +14,13 @@ from hydro.config import Settings
 from hydro.models.documents import Classification, DocumentMeta, PageText
 from hydro.services.chunking import page_chunks, pages_without_text
 from hydro.services.pii import mask_personal_data
-from hydro.services.sections import sections_from_bookmarks
+from hydro.services.sections import legal_headings, sections_from_bookmarks
 
 logger = logging.getLogger(__name__)
+
+
+class PageReader(Protocol):
+    def read_pages(self, pdf: bytes, page_numbers: Sequence[int]) -> list[PageText]: ...
 
 
 class IngestReport(BaseModel):
@@ -23,14 +29,34 @@ class IngestReport(BaseModel):
     document_id: str
     version: int
     page_count: int
+    section_source: Literal["bookmarks", "legal_headings", "none"]
     section_count: int
     chunk_count: int
-    pages_needing_ocr: tuple[int, ...]
+    ocr_pages: tuple[int, ...]
+    unreadable_pages: tuple[int, ...]
     masked_items: int
 
 
 def file_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _with_ocr(pdf: bytes, pages: list[PageText], ocr: PageReader | None) -> list[PageText]:
+    missing = pages_without_text(pages)
+    if not missing or ocr is None:
+        return pages
+    recognized = {page.number: page for page in ocr.read_pages(pdf, missing)}
+    return [recognized.get(page.number, page) for page in pages]
+
+
+def _masked(pages: Sequence[PageText]) -> tuple[list[PageText], int]:
+    result: list[PageText] = []
+    total = 0
+    for page in pages:
+        masked = mask_personal_data(page.text)
+        total += sum(masked.counts.values())
+        result.append(page.model_copy(update={"text": masked.text}))
+    return result, total
 
 
 def ingest_pdf(
@@ -39,20 +65,22 @@ def ingest_pdf(
     settings: Settings,
     embedder: Embedder,
     index: ChunkIndex,
+    ocr: PageReader | None,
 ) -> IngestReport:
     if file_sha256(data) != meta.sha256:
         raise ValueError(f"Content hash of {meta.id} does not match its metadata")
     content = read_pdf(data)
-    pages = list(content.pages)
+    pages = _with_ocr(data, list(content.pages), ocr)
     masked_items = 0
     if meta.classification is Classification.REDACT_FIRST:
-        masked_pages: list[PageText] = []
-        for page in pages:
-            masked = mask_personal_data(page.text)
-            masked_items += sum(masked.counts.values())
-            masked_pages.append(PageText(number=page.number, text=masked.text))
-        pages = masked_pages
-    sections = sections_from_bookmarks(content.bookmarks, len(pages))
+        pages, masked_items = _masked(pages)
+    if content.bookmarks:
+        source: Literal["bookmarks", "legal_headings", "none"] = "bookmarks"
+        headings = list(content.bookmarks)
+    else:
+        headings = legal_headings(pages)
+        source = "legal_headings" if headings else "none"
+    sections = sections_from_bookmarks(headings, len(pages))
     chunks = page_chunks(
         meta, pages, sections, settings.chunk_max_chars, settings.chunk_overlap_chars
     )
@@ -61,14 +89,15 @@ def ingest_pdf(
     # A new version replaces the old one entirely.
     index.delete_document(meta.tenant_id, meta.id)
     index.upsert(chunks, vectors)
-    missing = tuple(pages_without_text(pages))
     report = IngestReport(
         document_id=meta.id,
         version=meta.version,
         page_count=len(pages),
+        section_source=source,
         section_count=len(sections),
         chunk_count=len(chunks),
-        pages_needing_ocr=missing,
+        ocr_pages=tuple(page.number for page in pages if page.source == "ocr"),
+        unreadable_pages=tuple(pages_without_text(pages)),
         masked_items=masked_items,
     )
     logger.info(
@@ -77,7 +106,8 @@ def ingest_pdf(
             "document_id": meta.id,
             "version": meta.version,
             "chunks": report.chunk_count,
-            "pages_needing_ocr": len(missing),
+            "ocr_pages": len(report.ocr_pages),
+            "unreadable_pages": len(report.unreadable_pages),
         },
     )
     return report

@@ -6,11 +6,41 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: hydro
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: hydro
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U hydro" --health-interval 5s --health-retries 20
+    env:
+      HYDRO_TEST_DATABASE_URL: postgresql+psycopg://hydro:ci-only-password@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-vie
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run basedpyright
       - run: uv run pytest -q
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"

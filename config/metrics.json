@@ -1,0 +1,20 @@
+{
+  "plant_name": "Nhà máy thủy điện",
+  "metrics": [
+    {"code": "SAN_LUONG", "name": "Sản lượng điện", "unit": "MWh", "aggregation": "sum",
+     "plan_code": "KH_SAN_LUONG", "contract_code": "QC_SAN_LUONG", "decimals": 1,
+     "visible_to": ["lanh_dao", "ky_thuat", "truc_ca", "tai_chinh"]},
+    {"code": "MUC_NUOC_HO", "name": "Mực nước hồ", "unit": "m", "aggregation": "last",
+     "min_value": null, "max_value": null, "decimals": 2,
+     "visible_to": ["lanh_dao", "ky_thuat", "truc_ca"]},
+    {"code": "LUU_LUONG_VE", "name": "Lưu lượng về hồ", "unit": "m³/s", "aggregation": "avg",
+     "decimals": 1, "visible_to": ["lanh_dao", "ky_thuat", "truc_ca"]},
+    {"code": "DOANH_THU", "name": "Doanh thu", "unit": "triệu đồng", "aggregation": "sum",
+     "plan_code": "KH_DOANH_THU", "decimals": 0, "visible_to": ["lanh_dao", "tai_chinh"]},
+    {"code": "GIO_VH_H1", "name": "Giờ vận hành tổ máy H1", "unit": "giờ", "aggregation": "sum",
+     "decimals": 1, "visible_to": ["lanh_dao", "ky_thuat", "truc_ca"]},
+    {"code": "GIO_VH_H2", "name": "Giờ vận hành tổ máy H2", "unit": "giờ", "aggregation": "sum",
+     "decimals": 1, "visible_to": ["lanh_dao", "ky_thuat", "truc_ca"]}
+  ],
+  "plan_deviation_alert_percent": 10
+}

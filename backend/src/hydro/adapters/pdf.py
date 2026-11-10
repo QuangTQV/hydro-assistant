@@ -1,5 +1,7 @@
 """PDF text layer and bookmarks. Scanned pages come back empty and are routed to OCR."""
 
+import io
+
 import pypdfium2 as pdfium
 from pydantic import BaseModel, ConfigDict
 
@@ -41,3 +43,22 @@ def read_pdf(data: bytes) -> PdfContent:
     finally:
         document.close()
     return PdfContent(pages=tuple(pages), bookmarks=tuple(bookmarks))
+
+
+def render_page_png(data: bytes, page_number: int, dpi: int = 110) -> bytes:
+    """One page as PNG, for showing the cited page next to an answer."""
+    document = pdfium.PdfDocument(data)
+    try:
+        if not 1 <= page_number <= len(document):
+            raise PdfUnreadable(f"Page {page_number} does not exist")
+        page = document[page_number - 1]
+        # pypdfium2 annotates scale as int but renders fractional scales correctly.
+        scale: float = dpi / 72
+        bitmap = page.render(scale=scale)  # pyright: ignore[reportArgumentType]
+        buffer = io.BytesIO()
+        bitmap.to_pil().save(buffer, format="PNG", optimize=True)
+        bitmap.close()
+        page.close()
+        return buffer.getvalue()
+    finally:
+        document.close()

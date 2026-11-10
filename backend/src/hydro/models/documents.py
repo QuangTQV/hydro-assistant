@@ -1,6 +1,7 @@
 """Document, page, section and chunk contracts of the knowledge base."""
 
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -31,6 +32,7 @@ class PageText(BaseModel):
 
     number: int = Field(ge=1, description="Physical page number, 1-based")
     text: str
+    source: Literal["text", "ocr"] = "text"
 
 
 class Bookmark(BaseModel):
@@ -75,3 +77,37 @@ class Chunk(BaseModel):
     def indexed_text(self) -> str:
         """Text used for embedding and keyword search: the heading tells similar devices apart."""
         return f"{self.heading}\n{self.text}"
+
+
+type DocumentStatus = Literal["pending", "indexing", "indexed", "failed", "withdrawn"]
+type VersionStatus = Literal[
+    "pending", "approved", "indexing", "indexed", "failed", "rejected", "withdrawn"
+]
+
+
+class DocumentRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    tenant_id: str
+    id: str
+    title: str
+    group: str
+    classification: Classification
+    status: DocumentStatus
+    current_version: int
+    created_by: str
+
+
+class VersionRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    tenant_id: str
+    document_id: str
+    version: int
+    sha256: str
+    filename: str
+    size_bytes: int
+    status: VersionStatus
+    uploaded_by: str
+    approved_by: str | None
+    error: str | None

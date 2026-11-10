@@ -6,10 +6,20 @@ from collections.abc import Sequence
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from hydro.adapters.provider import chat_access
+from hydro.adapters.usage import record_usage
 from hydro.config import Settings
 from hydro.models.documents import Chunk
-from hydro.models.knowledge import AnswerDraft
-from hydro.services.knowledge import ANSWER_INSTRUCTIONS, context_message
+from hydro.models.hr import HrCatalog, HrIntent
+from hydro.models.knowledge import AnswerDraft, ModelUsage, RerankResult, SearchPlan
+from hydro.services.hr import INTENT_INSTRUCTIONS, intent_prompt
+from hydro.services.knowledge import (
+    ANSWER_INSTRUCTIONS,
+    EXPANSION_INSTRUCTIONS,
+    RERANK_INSTRUCTIONS,
+    context_message,
+    rerank_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,49 +47,111 @@ class _Completion(BaseModel):
     usage: _Usage | None = None
 
 
-def _strict_schema() -> dict[str, object]:
-    return {"name": "answer_draft", "strict": True, "schema": AnswerDraft.model_json_schema()}
+class StructuredChat:
+    """One system + user turn whose output must match a Pydantic schema (strict JSON schema)."""
 
-
-class GatewayAnswerWriter:
     def __init__(self, settings: Settings, client: httpx.Client | None = None) -> None:
-        self._model = settings.llm_answer_model
-        self._client = client or httpx.Client(
-            base_url=settings.llm_base_url,
-            headers={"Authorization": f"Bearer {settings.llm_api_key.get_secret_value()}"},
-            timeout=settings.llm_timeout_seconds,
-        )
+        access, self.model = chat_access(settings)
+        self._reasoning = settings.llm_reasoning_effort
+        self._max_tokens = settings.llm_max_output_tokens
+        self._client = client or access.client(timeout=settings.llm_timeout_seconds)
 
-    def draft(self, question: str, context: Sequence[Chunk]) -> AnswerDraft:
-        body = {
-            "model": self._model,
+    def complete[T: BaseModel](self, task: str, system: str, user: str, schema: type[T]) -> T:
+        body: dict[str, object] = {
+            "model": self.model,
+            "max_completion_tokens": self._max_tokens,
             "messages": [
-                {"role": "system", "content": ANSWER_INSTRUCTIONS},
-                {"role": "user", "content": context_message(question, context)},
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
             ],
-            "response_format": {"type": "json_schema", "json_schema": _strict_schema()},
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema.__name__,
+                    "strict": True,
+                    "schema": schema.model_json_schema(),
+                },
+            },
         }
+        if self._reasoning is not None:
+            body["reasoning_effort"] = self._reasoning
         try:
-            response = self._client.post("/chat/completions", json=body)
+            response = self._client.post("chat/completions", json=body)
             response.raise_for_status()
             completion = _Completion.model_validate_json(response.content)
         except (httpx.HTTPError, ValidationError) as exc:
-            raise LlmError("Answer model request failed") from exc
+            raise LlmError(f"Model request failed for task {task}") from exc
         if not completion.choices:
-            raise LlmError("Answer model returned no choices")
+            raise LlmError(f"Model returned no choices for task {task}")
         choice = completion.choices[0]
         if choice.finish_reason not in (None, "stop"):
-            raise LlmError(f"Answer model stopped early: {choice.finish_reason}")
+            raise LlmError(f"Model stopped early for task {task}: {choice.finish_reason}")
         if completion.usage:
+            record_usage(
+                ModelUsage(
+                    task=task,
+                    model=self.model,
+                    prompt_tokens=completion.usage.prompt_tokens,
+                    completion_tokens=completion.usage.completion_tokens,
+                )
+            )
             logger.info(
-                "answer model usage",
+                "model usage",
                 extra={
-                    "model": self._model,
+                    "task": task,
+                    "model": self.model,
                     "prompt_tokens": completion.usage.prompt_tokens,
                     "completion_tokens": completion.usage.completion_tokens,
                 },
             )
         try:
-            return AnswerDraft.model_validate_json(choice.message.content or "")
+            return schema.model_validate_json(choice.message.content or "")
         except ValidationError as exc:
-            raise LlmError("Answer model output does not match the answer schema") from exc
+            raise LlmError(f"Model output does not match the schema for task {task}") from exc
+
+
+class GatewayAnswerWriter:
+    def __init__(self, chat: StructuredChat) -> None:
+        self._chat = chat
+
+    def draft(self, question: str, context: Sequence[Chunk]) -> AnswerDraft:
+        return self._chat.complete(
+            "knowledge.answer",
+            ANSWER_INSTRUCTIONS,
+            context_message(question, context),
+            AnswerDraft,
+        )
+
+
+class GatewayQueryExpander:
+    def __init__(self, chat: StructuredChat) -> None:
+        self._chat = chat
+
+    def expand(self, question: str) -> SearchPlan:
+        return self._chat.complete(
+            "knowledge.expand", EXPANSION_INSTRUCTIONS, f"Câu hỏi: {question}", SearchPlan
+        )
+
+
+class GatewayIntentClassifier:
+    def __init__(self, chat: StructuredChat) -> None:
+        self._chat = chat
+
+    def classify(self, question: str, catalog: HrCatalog) -> HrIntent:
+        return self._chat.complete(
+            "hr.intent", INTENT_INSTRUCTIONS, intent_prompt(question, catalog), HrIntent
+        )
+
+
+class GatewayReranker:
+    def __init__(self, chat: StructuredChat) -> None:
+        self._chat = chat
+
+    def rerank(self, question: str, candidates: Sequence[Chunk]) -> list[str]:
+        result = self._chat.complete(
+            "knowledge.rerank",
+            RERANK_INSTRUCTIONS,
+            rerank_message(question, candidates),
+            RerankResult,
+        )
+        return result.chunk_ids

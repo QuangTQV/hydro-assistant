@@ -23,6 +23,29 @@ class RetrievedChunk(BaseModel):
     score: float
 
 
+class SearchPlan(BaseModel):
+    """Extra search queries written by the model. Every field is required, so an English query in
+    manual terminology is always present (Vietnamese questions on English manuals)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    vietnamese: str
+    english: str
+    keywords: str
+
+    @property
+    def queries(self) -> list[str]:
+        return [self.vietnamese, self.english, self.keywords]
+
+
+class RerankResult(BaseModel):
+    """Candidate chunk ids that help answer the question, most useful first."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    chunk_ids: list[str]
+
+
 class DraftCitation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -71,3 +94,16 @@ class Answer(BaseModel):
     message: str
     points: tuple[AnswerPoint, ...]
     ai_generated: bool = True
+    # Set by the API so users can give feedback on this exact answer (KPI: correct answers).
+    answer_id: str = ""
+
+
+class ModelUsage(BaseModel):
+    """One model or embedding call, recorded for the audit trail and cost tracking."""
+
+    model_config = ConfigDict(frozen=True)
+
+    task: str
+    model: str
+    prompt_tokens: int
+    completion_tokens: int

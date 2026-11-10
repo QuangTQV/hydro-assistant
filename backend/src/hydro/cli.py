@@ -1,61 +1,242 @@
-"""Local operator commands: ingest an approved PDF into the knowledge index.
+"""Operator commands. Uploads go through the same database, approval and audit flow as the API.
 
-Example:
-    uv run python -m hydro.cli ingest quy-trinh.pdf --id QT-VH-01 --title "Quy trình vận hành" \
-        --group van_hanh --approved
+hydro upload FILE --id QT-VH-01 --title "..." --group van_hanh --as admin1
+hydro approve QT-VH-01 1 --as lead1          # runs ingestion inline
+hydro verify-audit
+hydro evaluate eval/questions.json [--judge] [--yes]
 """
 
 import argparse
+import hashlib
+import json
 import logging
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 
-from qdrant_client import QdrantClient
-
-from hydro.adapters.embeddings import Embedder
-from hydro.adapters.vector_index import ChunkIndex
+from hydro.adapters.audit_log import record_event, tenant_records
+from hydro.adapters.database import Database
+from hydro.adapters.document_store import add_version, get_version, set_version_status
+from hydro.adapters.excel_reports import parse_report, report_template
+from hydro.adapters.file_store import FileStore
+from hydro.adapters.llm import GatewayAnswerWriter, GatewayQueryExpander, StructuredChat
+from hydro.adapters.metric_catalog import load_catalog
+from hydro.adapters.operations_store import metric_values
+from hydro.adapters.pdf import read_pdf
+from hydro.api.deps import get_retriever
 from hydro.config import get_settings
-from hydro.models.documents import Classification, DocumentMeta
-from hydro.workers.ingest import file_sha256, ingest_pdf
+from hydro.models.audit import AuditEvent
+from hydro.models.auth import User
+from hydro.models.documents import Classification
+from hydro.services.audit import first_broken_record
+from hydro.services.briefing import briefing_text, reconcile
+from hydro.services.documents import check_approval, check_upload
+from hydro.services.evaluation import summarize
+from hydro.workers.briefing import compute_briefing, report_day, run_daily_briefing
+from hydro.workers.evaluate import evaluate, load_questions
+from hydro.workers.tasks import run_ingestion
+
+CALLS_PER_QUESTION = 4  # expansion + embedding + rerank + answer; the judge adds one more
 
 
-def _ingest(args: argparse.Namespace) -> None:
+def _event(actor: str, action: str, resource: str, **details: str | int) -> AuditEvent:
+    return AuditEvent(
+        tenant_id=get_settings().tenant_id,
+        actor_id=actor,
+        action=action,
+        resource=resource,
+        at=datetime.now(UTC),
+        details={"channel": "cli", **details},
+    )
+
+
+def _upload(args: argparse.Namespace) -> None:
     settings = get_settings()
+    classification = Classification(args.classification)
+    check_upload(classification)
     data = Path(args.file).read_bytes()
-    meta = DocumentMeta(
-        id=args.id,
+    read_pdf(data)
+    sha256 = hashlib.sha256(data).hexdigest()
+    FileStore(settings.storage_root).put(settings.tenant_id, sha256, data)
+    with Database(settings).tenant(settings.tenant_id) as connection:
+        version = add_version(
+            connection,
+            settings.tenant_id,
+            args.id,
+            args.title,
+            args.group,
+            classification,
+            sha256,
+            Path(args.file).name,
+            len(data),
+            args.actor,
+        )
+        record_event(
+            connection,
+            _event(args.actor, "document.uploaded", f"document:{args.id}:v{version.version}"),
+        )
+    print(version.model_dump_json(indent=2))
+
+
+def _approve(args: argparse.Namespace) -> None:
+    settings = get_settings()
+    approver = User(
+        id=args.actor,
         tenant_id=settings.tenant_id,
-        title=args.title,
-        group=args.group,
-        classification=Classification(args.classification),
-        version=args.version,
-        sha256=file_sha256(data),
-        approved=args.approved,
+        name=args.actor,
+        roles=frozenset({settings.document_approver_role}),
     )
-    embedder = Embedder(settings)
-    client = QdrantClient(
-        url=settings.qdrant_url,
-        api_key=settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None,
+    with Database(settings).tenant(settings.tenant_id) as connection:
+        record = get_version(connection, args.id, args.version)
+        if record is None:
+            raise SystemExit("Không tìm thấy phiên bản tài liệu")
+        check_approval(record, approver, settings.separate_approver)
+        set_version_status(connection, args.id, args.version, "approved", approved_by=args.actor)
+        record_event(
+            connection,
+            _event(args.actor, "document.approved", f"document:{args.id}:v{args.version}"),
+        )
+    run_ingestion(settings.tenant_id, args.id, args.version)
+    with Database(settings).tenant(settings.tenant_id) as connection:
+        indexed = get_version(connection, args.id, args.version)
+    print(indexed.model_dump_json(indent=2) if indexed else "")
+
+
+def _verify_audit(_: argparse.Namespace) -> None:
+    settings = get_settings()
+    with Database(settings).tenant(settings.tenant_id) as connection:
+        records = tenant_records(connection, settings.tenant_id)
+    broken = first_broken_record(records)
+    print(
+        f"{len(records)} bản ghi; "
+        + ("chuỗi nguyên vẹn" if broken is None else f"hỏng tại {broken}")
     )
-    index = ChunkIndex(client, settings.qdrant_collection, embedder.dimension)
-    report = ingest_pdf(data, meta, settings, embedder, index)
-    print(report.model_dump_json(indent=2))
+    if broken is not None:
+        raise SystemExit(1)
+
+
+def _evaluate(args: argparse.Namespace) -> None:
+    settings = get_settings()
+    questions = load_questions(Path(args.questions).read_bytes())
+    calls = len(questions) * (CALLS_PER_QUESTION + (1 if args.judge else 0))
+    print(f"{len(questions)} câu hỏi, khoảng {calls} lượt gọi mô hình/embedding.")
+    if not args.yes:
+        print("Thêm --yes để chạy.")
+        return
+    chat = StructuredChat(settings)
+    expander = GatewayQueryExpander(chat) if settings.query_expansion else None
+    results = evaluate(
+        questions,
+        settings,
+        get_retriever(),
+        GatewayAnswerWriter(chat),
+        expander,
+        chat if args.judge else None,
+        args.page_tolerance,
+    )
+    summary = summarize(results)
+    report = {
+        "summary": summary.model_dump(),
+        "results": [r.model_dump(mode="json") for r in results],
+    }
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    print(summary.model_dump_json(indent=2))
+    print(f"Chi tiết: {output}")
+
+
+def _report_template(args: argparse.Namespace) -> None:
+    Path(args.output).write_bytes(report_template())
+    print(f"Đã tạo biểu mẫu {args.output}")
+
+
+def _briefing(args: argparse.Namespace) -> None:
+    settings = get_settings()
+    db = Database(settings)
+    if args.send:
+        deliveries = run_daily_briefing(
+            settings, db, settings.tenant_id, datetime.now(UTC), force=args.force
+        )
+        for delivery in deliveries:
+            print(delivery.model_dump_json())
+        return
+    day = date.fromisoformat(args.day) if args.day else report_day(datetime.now(UTC))
+    chat = StructuredChat(settings) if settings.briefing_commentary else None
+    print(briefing_text(compute_briefing(settings, db, settings.tenant_id, day, chat)))
+
+
+def _reconcile(args: argparse.Namespace) -> None:
+    settings = get_settings()
+    catalog = load_catalog(settings.metric_catalog_path)
+    data = Path(args.file).read_bytes()
+    known = {m.code for m in catalog.metrics}
+    manual = parse_report(
+        data, Path(args.file).name, hashlib.sha256(data).hexdigest(), known, date.today()
+    ).values
+    start, end = date.fromisoformat(args.start), date.fromisoformat(args.end)
+    manual = tuple(v for v in manual if start <= v.period <= end)
+    with Database(settings).tenant(settings.tenant_id) as connection:
+        system = metric_values(connection, start, end)
+    rows = reconcile(system, manual, Decimal(args.tolerance))
+    failed = [r for r in rows if r["ok"] != "True"]
+    for row in failed:
+        print(json.dumps(row, ensure_ascii=False))
+    print(f"{len(rows) - len(failed)}/{len(rows)} giá trị khớp (sai lệch < {args.tolerance}%).")
+    if failed:
+        raise SystemExit(1)
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser(prog="hydro")
     commands = parser.add_subparsers(required=True)
-    ingest = commands.add_parser("ingest", help="Nạp một tài liệu PDF đã được phê duyệt")
-    ingest.add_argument("file")
-    ingest.add_argument("--id", required=True)
-    ingest.add_argument("--title", required=True)
-    ingest.add_argument("--group", required=True)
-    ingest.add_argument(
+
+    upload = commands.add_parser("upload", help="Tải tài liệu PDF lên (chờ phê duyệt)")
+    upload.add_argument("file")
+    upload.add_argument("--id", required=True)
+    upload.add_argument("--title", required=True)
+    upload.add_argument("--group", required=True)
+    upload.add_argument(
         "--classification", choices=[c.value for c in Classification], default="allowed"
     )
-    ingest.add_argument("--version", type=int, default=1)
-    ingest.add_argument("--approved", action="store_true")
-    ingest.set_defaults(handler=_ingest)
+    upload.add_argument("--as", dest="actor", required=True, help="Mã người tải lên")
+    upload.set_defaults(handler=_upload)
+
+    approve = commands.add_parser("approve", help="Phê duyệt và lập chỉ mục một phiên bản")
+    approve.add_argument("id")
+    approve.add_argument("version", type=int)
+    approve.add_argument("--as", dest="actor", required=True, help="Mã người phê duyệt")
+    approve.set_defaults(handler=_approve)
+
+    verify = commands.add_parser("verify-audit", help="Kiểm tra chuỗi băm nhật ký kiểm toán")
+    verify.set_defaults(handler=_verify_audit)
+
+    evaluation = commands.add_parser("evaluate", help="Chấm bộ câu hỏi nghiệm thu")
+    evaluation.add_argument("questions")
+    evaluation.add_argument("--judge", action="store_true", help="Chấm nội dung bằng LLM")
+    evaluation.add_argument("--page-tolerance", type=int, default=1)
+    evaluation.add_argument("--output", default="storage/eval/report.json")
+    evaluation.add_argument("--yes", action="store_true")
+    evaluation.set_defaults(handler=_evaluate)
+
+    template = commands.add_parser("report-template", help="Tạo biểu mẫu báo cáo vận hành")
+    template.add_argument("output")
+    template.set_defaults(handler=_report_template)
+
+    daily = commands.add_parser("briefing", help="Xem hoặc gửi bản tin điều hành")
+    daily.add_argument("--day", help="Ngày báo cáo YYYY-MM-DD (mặc định: hôm qua)")
+    daily.add_argument("--send", action="store_true", help="Gửi theo danh sách người nhận")
+    daily.add_argument("--force", action="store_true", help="Gửi lại dù đã gửi trong ngày")
+    daily.set_defaults(handler=_briefing)
+
+    check = commands.add_parser("reconcile", help="Đối chiếu với báo cáo thủ công")
+    check.add_argument("file")
+    check.add_argument("--start", required=True)
+    check.add_argument("--end", required=True)
+    check.add_argument("--tolerance", default="1")
+    check.set_defaults(handler=_reconcile)
+
     args = parser.parse_args()
     args.handler(args)
 

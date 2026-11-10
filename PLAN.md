@@ -217,37 +217,107 @@ Mốc thời gian theo YC 9: PoC 02/11–25/12/2026, Cổng 1 cuối tháng 12, 
 
 ### Trạng thái (10/11/2026)
 
-**M0 đã làm:**
-- [x] Repo, `uv`, Ruff, basedpyright, pytest, CI (`.github/workflows/ci.yml`).
-- [x] `compose.yaml`: postgres, qdrant, redis, minio, keycloak.
-- [x] Config đọc từ `HYDRO_*`.
-- [x] Xác thực OIDC (Keycloak JWT) và quyền theo vai trò ↔ nhóm tài liệu.
-- [x] Service chuỗi băm kiểm toán.
-- [x] Che dữ liệu cá nhân tiếng Việt.
-- [x] Test chặn thư viện giao thức OT.
+Đã chạy thật trên máy dev với Azure GPT-5.4 mini (chat) và `text-embedding-3-small` (1536 chiều), dùng lại thư mục khóa mã hóa của dự án power-plant (`HYDRO_CREDENTIAL_DIR`). 86 test (gồm test Postgres thật), Ruff, basedpyright đều đạt.
 
-**M0 còn lại:**
-- [ ] Postgres + Alembic + RLS.
-- [ ] Ghi nhật ký kiểm toán vào DB.
-- [ ] Dựng LiteLLM và Langfuse trong compose.
+**Nền tảng dùng chung:**
+- [x] Postgres + Alembic (`0001`, `0002`).
+  - RLS theo `tenant_id`; ứng dụng chạy với vai trò `hydro_app`, không phải superuser.
+  - Test chứng minh không đọc hay ghi chéo được giữa các đơn vị.
+- [x] Nhật ký kiểm toán trong DB.
+  - Chỉ ghi thêm: trigger chặn UPDATE/DELETE.
+  - Chuỗi băm theo đơn vị; `hydro verify-audit` kiểm tra chuỗi.
+  - Mỗi câu hỏi, tải lên, duyệt, nạp, báo cáo, phiếu đều có bản ghi, kèm số lượt gọi mô hình và số token, không lưu nội dung câu hỏi.
+  - Không ghi được nhật ký thì không trả lời.
+- [x] Đăng nhập OIDC (Keycloak).
+  - Chế độ dev bằng header chỉ bật được khi `HYDRO_ENVIRONMENT=development`.
+- [x] Dockerfile (Tesseract vie, phông DejaVu cho PDF).
+- [x] Compose profile `app` (migrate, api, worker, beat).
+- [x] CI có Postgres và Tesseract.
+- [ ] LiteLLM + Langfuse: hiện gọi thẳng Azure v1; lượt gọi được ghi vào nhật ký kiểm toán.
+- [x] Keycloak `deploy/keycloak/hydro-realm.json` (tự nạp khi khởi động).
+  - Mọi tài khoản bắt buộc cài OTP ở lần đầu; mỗi lần đăng nhập đều đòi OTP.
+  - Khóa sau 5 lần sai; chính sách mật khẩu.
+  - Client web dùng PKCE; tắt đăng nhập mật khẩu trực tiếp.
+  - Token có vai trò, `employee_id`, `amr`.
+  - API còn từ chối token không có `amr=otp` (`HYDRO_OIDC_REQUIRE_MFA`).
+  - `scripts/keycloak_mfa.py check` kiểm tra thật (PASS); `report` liệt kê tài khoản chưa cài OTP để làm bằng chứng nghiệm thu "100% tài khoản MFA".
+- [ ] Nối AD/LDAP của Công ty vào Keycloak (cần thông tin khi khảo sát).
+- [x] KPI sử dụng (`/api/kpi`, trang KPI), tính từ nhật ký kiểm toán.
+  - Lượt tra cứu, tỷ lệ có câu trả lời, trung vị và p95 thời gian phản hồi.
+  - Tỷ lệ đúng theo đánh giá của người dùng (nút Đúng/Sai, chỉ người nhận câu trả lời mới đánh giá được).
+  - Người dùng hoạt động 7 ngày so với 100 tài khoản (chỉ tiêu ≥ 60%).
+  - Câu hỏi HR tự xử lý, phiếu, bản tin đã gửi, lượt gọi AI và token.
+- [ ] Kho tệp MinIO: hiện dùng đĩa cục bộ, định địa chỉ theo băm nội dung.
 
-**M1/M2 đã có lõi:**
-- [x] Đọc PDF có lớp chữ và bookmark → cây mục.
-- [x] Cắt đoạn theo trang, có đường dẫn mục.
-- [x] Tìm kiếm lai Qdrant (dense + từ khóa tiếng Việt kiểu BM25, hợp nhất RRF), lọc quyền trong truy vấn.
-- [x] Thu hồi tài liệu.
-- [x] Trả lời qua gateway với JSON schema.
-- [x] Kiểm tra trích dẫn bằng code.
-- [x] API `/api/knowledge/ask`, CLI `ingest`.
-- 38 test, chưa chạy với dịch vụ thật.
+**Phân hệ 01 – Trợ lý tri thức:**
+- [x] Tải lên → phê duyệt 4 mắt (người duyệt khác người tải) → nạp nền bằng Celery → thu hồi (xóa khỏi chỉ mục ngay).
+- [x] Phiên bản mới thay hoàn toàn phiên bản cũ.
+- [x] OCR Tesseract vie+eng cho trang scan.
+  - 55 trang trong khoảng 20 giây.
+  - `psm 4` giữ nhãn và giá trị của bảng thông số trên cùng dòng.
+- [x] Cây mục từ bookmark, hoặc từ "Chương/Điều" của văn bản hành chính Việt Nam (bỏ qua trang mục lục).
+- [x] Tìm kiếm.
+  - Mở rộng câu hỏi bằng LLM (tiếng Việt và thuật ngữ tiếng Anh của sổ tay).
+  - Tìm kiếm lai Qdrant, hợp nhất RRF; lọc quyền trong truy vấn.
+  - Lấy thêm trang ±1 của các kết quả tốt nhất.
+- [x] Trả lời có kiểm tra trích dẫn bằng code; ảnh trang trích dẫn (`/api/documents/{id}/pages/{n}.png`) có kiểm quyền.
+- [x] `hydro evaluate`.
+  - Báo trước số lượt gọi.
+  - Đo trúng trang nguồn, từ chối đúng, giám khảo LLM, p95.
+  - Bộ thử mẫu `eval/sample-questions.json` (10 câu, tài liệu không phải thủy điện): 7/7 trúng trang, 3/3 từ chối đúng, 6/7 đúng đủ theo giám khảo, p95 7,2 giây.
+- [x] Mở rộng câu hỏi có cấu trúc bắt buộc: câu tiếng Việt, câu tiếng Anh theo thuật ngữ sổ tay, từ khóa.
+- [x] Xếp hạng lại 20 ứng viên bằng LLM trước khi cắt; trang lân cận không bao giờ đẩy kết quả chính ra ngoài.
+  - Sửa sau khi giao diện cho thấy câu hiệu chuẩn lúc được lúc không; nay 4/4 lần đều đúng.
+  - Bộ thử: 7/7 trúng trang, 3/3 từ chối đúng, p95 10,8 giây.
+- [ ] Bộ câu hỏi nghiệm thu thật (≥ 100 câu) trên tài liệu của nhà máy.
+- [ ] So OCR với PaddleOCR-VL hoặc OCR thương mại trên bản scan tiếng Việt thật.
+- [ ] Reranker; DOCX/XLSX.
 
-**M1/M2 còn lại:**
-- [ ] OCR cho trang scan.
-- [ ] Upload, phê duyệt và phiên bản trong DB.
-- [ ] Reranker.
-- [ ] Trang ±1.
-- [ ] Khung `eval/`.
-- [ ] UI chat.
+**Phân hệ 02 – Bảng điều hành và bản tin 6h30:**
+- [x] Biểu mẫu Excel chuẩn (`hydro report-template`) gồm các sheet SoLieu, KeHoach, SuaChua.
+  - Lỗi ô nào báo đúng ô đó; có lỗi thì từ chối cả tệp.
+  - Mỗi số lưu tệp, SHA-256 và ô nguồn; tải được tệp gốc.
+- [x] Danh mục chỉ tiêu `config/metrics.json`.
+  - Cấu hình: tổng hợp, kế hoạch, Qc, ngưỡng, quyền xem theo vai trò (ví dụ doanh thu chỉ lãnh đạo và tài chính).
+- [x] Tính bằng code: lũy kế tháng, % kế hoạch so với tiến độ thời gian, Qc.
+- [x] Cảnh báo: thiếu số liệu, vượt ngưỡng, chậm kế hoạch, sửa chữa quá hạn.
+- [x] Nhận xét AI có nhãn; mọi con số phải khớp bảng theo giá trị, không khớp thì bỏ nhận xét.
+- [x] Bản tin 6h30.
+  - Lịch Celery beat theo giờ Việt Nam; email SMTP và Zalo OA tới danh sách đã duyệt.
+  - Mỗi ngày chỉ gửi một lần; trạng thái gửi được lưu.
+- [x] API bảng điều hành; xuất Excel (kèm sheet nguồn) và PDF; `hydro reconcile` đối chiếu sai lệch < 1%.
+- [ ] Ngưỡng mực nước thật (MNDBT, MNC) và biểu mẫu báo cáo thật (chốt khi khảo sát).
+- [ ] Thử gửi thật qua SMTP và Zalo OA.
+
+**Phân hệ 03 – Trợ lý HR:**
+- [x] Phân loại câu hỏi bằng LLM (câu đã che dữ liệu cá nhân).
+  - Phép và công: tra connector chấm công chỉ đọc theo `employee_id` trong token, trả lời bằng mẫu câu, dữ liệu cá nhân không gửi tới LLM.
+  - Quy chế: dùng luồng tri thức.
+  - Yêu cầu: đề xuất phiếu.
+  - Nội dung nhạy cảm: chuyển cán bộ TCHC.
+- [x] Phiếu yêu cầu.
+  - Định tuyến theo `config/hr.json`, hạn xử lý theo SLA.
+  - Người tạo chỉ thấy phiếu của mình; cán bộ bộ phận xử lý; lịch sử đầy đủ.
+- [x] Connector chấm công cấu hình bằng SQL, chạy trong giao dịch chỉ đọc (test chứng minh câu lệnh ghi bị chặn).
+- [x] Kênh Zalo hai chiều (`/api/zalo/webhook`).
+  - Kiểm chữ ký sự kiện, bỏ tin trùng, xử lý qua worker.
+  - Liên kết tài khoản bằng mã 6 số dùng một lần lấy trên web ("LIENKET 123456"); mã lưu dạng băm, hết hạn sau 10 phút.
+  - Câu hỏi đi qua cùng trợ lý HR, theo vai trò và mã nhân viên của tài khoản đã liên kết.
+  - Nhắn "TAO PHIEU" để tạo phiếu theo đề xuất gần nhất.
+- [ ] Cấu hình Zalo OA thật (app id, OA secret, access token, URL webhook); xác nhận công thức chữ ký với tài liệu Zalo khi đăng ký.
+- [ ] Câu truy vấn cho hệ thống chấm công thật; DPIA.
+
+**Giao diện (`web/`, Next.js 15, TypeScript strict):**
+- [x] Tra cứu kỹ thuật: câu trả lời, trích dẫn bấm được, ảnh trang gốc bên cạnh, nút Đúng/Sai.
+- [x] Hỏi đáp hành chính: xác nhận tạo phiếu ngay trong câu trả lời.
+- [x] Phiếu yêu cầu: danh sách, quá hạn tô đỏ, lịch sử, thao tác theo vai trò.
+- [x] Bảng điều hành: thẻ chỉ tiêu, cảnh báo, sửa chữa, nhận xét AI có nhãn, biểu đồ.
+  - Nguồn từng số, tải được tệp gốc; xuất Excel và PDF; nạp báo cáo có danh sách lỗi theo ô.
+- [x] Thư viện tài liệu: tải lên, phân loại, phê duyệt 4 mắt, thu hồi.
+- [x] Trang KPI; trang liên kết Zalo.
+- [x] Đăng nhập Keycloak (PKCE); tự đăng nhập lại có OTP khi API báo `mfa_required`; chế độ dev bằng header để thử trên máy.
+- [x] Đã chạy thử toàn bộ bằng Playwright trên máy dev với Azure thật; CI chạy kiểm tra kiểu và build.
+- [ ] Thử đăng nhập Keycloak thật qua giao diện (luồng OTP đã kiểm bằng script, chưa kiểm bằng trình duyệt).
 
 ## 7. Việc cần chốt với Chủ đầu tư trước khi code sâu (tuần 1–2)
 
