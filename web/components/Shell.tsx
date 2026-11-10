@@ -17,28 +17,91 @@ const LINKS = [
   { href: "/zalo", label: "Liên kết Zalo" },
 ];
 
+// Roles known to the default configuration; any other role can still be typed by hand.
+const DEV_ROLES: { code: string; label: string }[] = [
+  { code: "truc_ca", label: "Trực ca" },
+  { code: "ky_thuat", label: "Kỹ thuật" },
+  { code: "hanh_chinh", label: "Hành chính" },
+  { code: "lanh_dao", label: "Lãnh đạo" },
+  { code: "quan_tri_tai_lieu", label: "Quản trị tài liệu" },
+  { code: "phe_duyet_tai_lieu", label: "Phê duyệt tài liệu" },
+  { code: "nhap_so_lieu", label: "Nhập số liệu" },
+  { code: "can_bo_tchc", label: "Cán bộ TCHC (xử lý phiếu)" },
+  { code: "quan_tri_he_thong", label: "Quản trị hệ thống" },
+];
+
+const DEV_PRESETS: { label: string; user: string; roles: string; employee: string }[] = [
+  { label: "Nhân viên", user: "nv1", roles: "truc_ca,ky_thuat,hanh_chinh", employee: "NV001" },
+  { label: "Quản trị tài liệu", user: "qt1", roles: "ky_thuat,quan_tri_tai_lieu", employee: "NV010" },
+  { label: "Người duyệt", user: "pd1", roles: "ky_thuat,phe_duyet_tai_lieu", employee: "NV011" },
+  { label: "Lãnh đạo", user: "ld1", roles: "lanh_dao,hanh_chinh", employee: "NV020" },
+  { label: "Cán bộ TCHC", user: "tc1", roles: "hanh_chinh,can_bo_tchc", employee: "NV030" },
+];
+
+function splitRoles(text: string): string[] {
+  return text
+    .split(",")
+    .map((r) => r.trim())
+    .filter((r) => r.length > 0);
+}
+
 function DevLogin() {
   const { signIn } = useAuth();
   const [user, setUser] = useState("nv1");
   const [roles, setRoles] = useState("truc_ca,ky_thuat,hanh_chinh");
   const [employee, setEmployee] = useState("NV001");
+  const selected = splitRoles(roles);
+
+  function toggle(code: string) {
+    const next = selected.includes(code) ? selected.filter((r) => r !== code) : [...selected, code];
+    setRoles(next.join(","));
+  }
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    void signIn({ user, roles, employee });
+    void signIn({ user, roles: splitRoles(roles).join(","), employee });
   }
 
   return (
-    <form className="card" onSubmit={submit} style={{ maxWidth: 480 }}>
+    <form className="card" onSubmit={submit} style={{ maxWidth: 560 }}>
       <h2>Đăng nhập (chế độ phát triển)</h2>
+      <div className="row" style={{ marginBottom: 12 }}>
+        <span className="muted">Chọn nhanh:</span>
+        {DEV_PRESETS.map((p) => (
+          <button
+            key={p.label}
+            type="button"
+            className="secondary"
+            onClick={() => {
+              setUser(p.user);
+              setRoles(p.roles);
+              setEmployee(p.employee);
+            }}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
       <label>
         Mã người dùng
         <input value={user} onChange={(e) => setUser(e.target.value)} required />
       </label>
       <label>
-        Vai trò (phân cách bằng dấu phẩy)
+        Vai trò (tick để chọn, hoặc tự nhập, phân cách bằng dấu phẩy)
         <input value={roles} onChange={(e) => setRoles(e.target.value)} />
       </label>
+      <div className="role-picks">
+        {DEV_ROLES.map((r) => (
+          <label key={r.code} className="role-pick">
+            <input
+              type="checkbox"
+              checked={selected.includes(r.code)}
+              onChange={() => toggle(r.code)}
+            />
+            {r.label} <span className="muted">({r.code})</span>
+          </label>
+        ))}
+      </div>
       <label>
         Mã nhân viên
         <input value={employee} onChange={(e) => setEmployee(e.target.value)} />
