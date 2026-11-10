@@ -15,9 +15,11 @@ from hydro.adapters.embeddings import EmbeddingError
 from hydro.adapters.llm import LlmError
 from hydro.adapters.usage import metered, usage_details
 from hydro.api.deps import (
+    CountersDep,
     CurrentUser,
     DatabaseDep,
     SettingsDep,
+    enforce_rate_limit,
     get_expander,
     get_retriever,
     get_writer,
@@ -25,6 +27,7 @@ from hydro.api.deps import (
 from hydro.models.audit import AuditEvent
 from hydro.models.knowledge import Answer
 from hydro.services.knowledge import AnswerWriter, QueryExpander, Retriever, answer_question
+from hydro.workers.controls import account_tokens
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
@@ -43,9 +46,11 @@ def ask(
     retriever: Annotated[Retriever, Depends(get_retriever)],
     writer: Annotated[AnswerWriter, Depends(get_writer)],
     expander: Annotated[QueryExpander | None, Depends(get_expander)],
+    counters: CountersDep,
 ) -> Answer:
     if len(request.question) > settings.question_max_chars:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Câu hỏi quá dài")
+    enforce_rate_limit(settings, counters, user)
     started = time.perf_counter()
     try:
         with metered() as calls:
@@ -57,6 +62,7 @@ def ask(
                 writer,
                 settings.retrieval_limit,
                 expander,
+                settings.mask_answer_output,
             )
     except (EmbeddingError, LlmError) as exc:
         logger.exception("knowledge answer failed", extra={"user_id": user.id})
@@ -89,4 +95,5 @@ def ask(
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Không ghi được nhật ký, vui lòng thử lại"
         ) from exc
+    account_tokens(settings, counters, db, user.tenant_id, calls)
     return answer

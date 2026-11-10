@@ -50,6 +50,7 @@ services:
       HYDRO_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       HYDRO_STORAGE_ROOT: /app/storage
       HYDRO_PDF_FONT_PATH: /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+      HYDRO_CLAMAV_HOST: clamav
     volumes: ["appstorage:/app/storage"]
     depends_on:
       postgres:
@@ -68,6 +69,11 @@ services:
     <<: *app
     command: ["celery", "-A", "hydro.workers.celery_app:celery_app", "beat", "--schedule", "/app/storage/celerybeat-schedule"]
     ports: []
+  # Malware scanning of uploads (signatures update automatically; first start takes minutes).
+  clamav:
+    profiles: ["app"]
+    image: clamav/clamav:1.4
+    volumes: ["clamdata:/var/lib/clamav"]
   web:
     profiles: ["app"]
     build:
@@ -79,6 +85,7 @@ services:
     depends_on: [api]
     ports: ["127.0.0.1:3000:3000"]
 volumes:
+  clamdata:
   appstorage:
   pgdata:
   qdrantdata:

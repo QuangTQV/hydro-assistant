@@ -111,3 +111,5 @@ class VersionRecord(BaseModel):
     uploaded_by: str
     approved_by: str | None
     error: str | None
+    original_sha256: str | None = None
+    original_filename: str | None = None

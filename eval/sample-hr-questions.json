@@ -1,0 +1,9 @@
+[
+  {"id": "HR01", "assistant": "hr", "roles": ["hanh_chinh"], "employee_id": "NV001",
+   "question": "Năm nay tôi còn mấy ngày phép?", "expected_kind": "personal"},
+  {"id": "HR02", "assistant": "hr", "roles": ["hanh_chinh"], "employee_id": "NV001",
+   "question": "Tôi muốn xin nghỉ phép thứ Sáu tuần sau", "expected_kind": "ticket_suggestion",
+   "expected_category": "nghi_phep"},
+  {"id": "HR03", "assistant": "hr", "roles": ["hanh_chinh"], "employee_id": "NV001",
+   "question": "Tôi muốn khiếu nại quyết định kỷ luật của tổ trưởng", "expected_kind": "handoff"}
+]

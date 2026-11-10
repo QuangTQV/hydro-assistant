@@ -29,7 +29,16 @@ from hydro.adapters.operations_store import (
     save_report,
     stored_briefing,
 )
-from hydro.api.deps import CurrentUser, DatabaseDep, SettingsDep, get_file_store, require_role
+from hydro.api.deps import (
+    CurrentUser,
+    DatabaseDep,
+    ScannerDep,
+    SettingsDep,
+    audit_read,
+    get_file_store,
+    guard_upload,
+    require_role,
+)
 from hydro.config import Settings
 from hydro.models.audit import AuditEvent
 from hydro.models.auth import User
@@ -69,6 +78,7 @@ async def upload_report(
     settings: SettingsDep,
     db: DatabaseDep,
     files: Annotated[FileStore, Depends(get_file_store)],
+    scanner: ScannerDep,
     file: Annotated[UploadFile, File()],
     report_day: Annotated[date, Form()],
 ) -> ReportLoaded:
@@ -76,6 +86,7 @@ async def upload_report(
     data = await file.read(20 * 1024 * 1024 + 1)
     if len(data) > 20 * 1024 * 1024:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Tệp quá lớn")
+    guard_upload(settings, scanner, db, user, file.filename or "bao-cao.xlsx", data)
     sha256 = hashlib.sha256(data).hexdigest()
     catalog = _catalog(settings)
     known = {m.code for m in catalog.metrics}
@@ -134,7 +145,15 @@ def _briefing(settings: Settings, db: DatabaseDep, user: User, day: date) -> Bri
                 "commentary_note": stored[0].commentary_note,
             }
         )
-    return visible_briefing(live, catalog, user.roles)
+    shown = visible_briefing(live, catalog, user.roles)
+    audit_read(
+        db,
+        user,
+        "operations.briefing_viewed",
+        f"briefing:{day.isoformat()}",
+        metrics=len(shown.cards),
+    )
+    return shown
 
 
 @router.get("/briefing")
@@ -187,7 +206,16 @@ def series(
     if end < start or (end - start).days > 400:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Khoảng thời gian không hợp lệ")
     with db.tenant(user.tenant_id) as connection:
-        return [v for v in metric_values(connection, start, end) if v.metric == code]
+        values = [v for v in metric_values(connection, start, end) if v.metric == code]
+    audit_read(
+        db,
+        user,
+        "operations.series_viewed",
+        f"metric:{code}",
+        start=start.isoformat(),
+        end=end.isoformat(),
+    )
+    return values
 
 
 @router.get("/sources/{sha256}")
@@ -195,6 +223,7 @@ def source_file(
     sha256: str,
     user: CurrentUser,
     settings: SettingsDep,
+    db: DatabaseDep,
     files: Annotated[FileStore, Depends(get_file_store)],
 ) -> Response:
     """The original report file behind a figure (traceability, YC 6.5.2 item 7)."""
@@ -204,4 +233,5 @@ def source_file(
         content = files.get(user.tenant_id, sha256)
     except (OSError, ValueError) as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy tệp nguồn") from exc
+    audit_read(db, user, "operations.source_downloaded", f"report:{sha256}")
     return Response(content=content, media_type=XLSX)

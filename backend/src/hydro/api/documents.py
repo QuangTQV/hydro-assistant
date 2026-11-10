@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, Upl
 from pydantic import BaseModel, ConfigDict
 
 from hydro.adapters.audit_log import record_event
+from hydro.adapters.conversion import ConversionFailed, to_pdf
 from hydro.adapters.document_store import (
     add_version,
     get_document,
@@ -24,10 +25,13 @@ from hydro.api.deps import (
     CurrentUser,
     DatabaseDep,
     Enqueue,
+    ScannerDep,
     SettingsDep,
+    audit_read,
     get_chunk_index,
     get_enqueue,
     get_file_store,
+    guard_upload,
     require_role,
 )
 from hydro.models.audit import AuditEvent
@@ -83,6 +87,7 @@ async def upload(
     settings: SettingsDep,
     db: DatabaseDep,
     files: FileStoreDep,
+    scanner: ScannerDep,
     file: Annotated[UploadFile, File()],
     document_id: Annotated[str, Form(pattern=r"^[A-Za-z0-9._-]{1,120}$")],
     title: Annotated[str, Form(min_length=1, max_length=300)],
@@ -97,14 +102,20 @@ async def upload(
     data = await file.read(settings.upload_max_bytes + 1)
     if len(data) > settings.upload_max_bytes:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Tệp quá lớn")
+    filename = file.filename or "document.pdf"
+    guard_upload(settings, scanner, db, user, filename, data)
     try:
-        read_pdf(data)
+        pdf = to_pdf(data, filename, settings)
+        read_pdf(pdf)
+    except ConversionFailed as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except PdfUnreadable as exc:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT, "Tệp không phải PDF hợp lệ"
-        ) from exc
-    sha256 = hashlib.sha256(data).hexdigest()
-    files.put(user.tenant_id, sha256, data)
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Tệp PDF không hợp lệ") from exc
+    # The original is kept as uploaded; the PDF (identical for PDF uploads) is what gets cited.
+    original_sha256 = hashlib.sha256(data).hexdigest()
+    sha256 = hashlib.sha256(pdf).hexdigest()
+    files.put(user.tenant_id, original_sha256, data)
+    files.put(user.tenant_id, sha256, pdf)
     with db.tenant(user.tenant_id) as connection:
         version = add_version(
             connection,
@@ -114,9 +125,11 @@ async def upload(
             group,
             classification,
             sha256,
-            file.filename or "document.pdf",
+            filename,
             len(data),
             user.id,
+            original_sha256,
+            filename,
         )
         record_event(
             connection,
@@ -194,9 +207,12 @@ def documents(user: CurrentUser, settings: SettingsDep, db: DatabaseDep) -> list
     with db.tenant(user.tenant_id) as connection:
         records = list_documents(connection)
     if settings.document_admin_role in user.roles:
-        return [_view(d) for d in records]
-    scope = user_scope(user, settings.role_groups)
-    return [_view(d) for d in records if can_read(d, scope)]
+        visible = [_view(d) for d in records]
+    else:
+        scope = user_scope(user, settings.role_groups)
+        visible = [_view(d) for d in records if can_read(d, scope)]
+    audit_read(db, user, "document.list_viewed", "documents", count=len(visible))
+    return visible
 
 
 @router.get("/{document_id}/pages/{page}.png")
@@ -220,4 +236,5 @@ def page_image(
         image = render_page_png(files.get(user.tenant_id, record.sha256), page)
     except PdfUnreadable as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy trang tài liệu") from exc
+    audit_read(db, user, "document.page_viewed", f"document:{document_id}:p{page}")
     return Response(content=image, media_type="image/png", headers={"Cache-Control": "private"})

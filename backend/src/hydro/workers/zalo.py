@@ -15,6 +15,7 @@ from hydro.adapters.channel_store import (
     store_link_code,
     use_link_code,
 )
+from hydro.adapters.counters import CounterStore, RedisCounters
 from hydro.adapters.database import Database
 from hydro.adapters.delivery import ZaloSender
 from hydro.adapters.embeddings import Embedder
@@ -48,6 +49,7 @@ from hydro.services.channels import (
 )
 from hydro.services.hr import answer_hr_question, category, new_ticket, ticket_code
 from hydro.services.knowledge import answer_question
+from hydro.workers.controls import account_tokens, check_rate_limit
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +92,7 @@ def handle_message(
     assistant: Assistant,
     reply: Callable[[str], None],
     settings: Settings,
+    counters: CounterStore | None = None,
 ) -> None:
     command, argument = parse_command(text)
     now = datetime.now(UTC)
@@ -132,6 +135,11 @@ def handle_message(
             )
         reply(f"Đã tạo phiếu {ticket.id}, hạn xử lý {ticket.due_at:%d/%m/%Y}.")
         return
+    if counters is not None:
+        decision = check_rate_limit(settings, counters, tenant_id, user.id)
+        if not decision.allowed:
+            reply(decision.message)
+            return
     with metered() as calls:
         answer = assistant(argument, user)
     with db.tenant(tenant_id) as connection:
@@ -148,6 +156,8 @@ def handle_message(
                 **usage_details(calls),
             ),
         )
+    if counters is not None:
+        account_tokens(settings, counters, db, tenant_id, calls)
     reply(reply_text(answer))
 
 
@@ -179,6 +189,7 @@ def build_assistant(settings: Settings) -> Assistant:
             writer,
             settings.retrieval_limit,
             expander,
+            settings.mask_answer_output,
         )
 
     def assistant(question: str, user: User) -> HrAnswer:
@@ -199,4 +210,13 @@ def run_zalo_message(
             if not delivery.ok:
                 logger.warning("zalo reply failed", extra={"error": delivery.error})
 
-    handle_message(db, tenant_id, external_id, text, build_assistant(settings), reply, settings)
+    handle_message(
+        db,
+        tenant_id,
+        external_id,
+        text,
+        build_assistant(settings),
+        reply,
+        settings,
+        RedisCounters(settings.redis_url),
+    )

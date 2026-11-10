@@ -21,9 +21,12 @@ from hydro.adapters.ticket_store import (
 )
 from hydro.adapters.usage import metered, usage_details
 from hydro.api.deps import (
+    CountersDep,
     CurrentUser,
     DatabaseDep,
     SettingsDep,
+    audit_read,
+    enforce_rate_limit,
     get_attendance,
     get_classifier,
     get_expander,
@@ -48,6 +51,7 @@ from hydro.services.hr import (
     ticket_code,
 )
 from hydro.services.knowledge import AnswerWriter, QueryExpander, Retriever, answer_question
+from hydro.workers.controls import account_tokens
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["hr"])
@@ -99,7 +103,10 @@ def ask_hr(
     retriever: Annotated[Retriever, Depends(get_retriever)],
     writer: Annotated[AnswerWriter, Depends(get_writer)],
     expander: Annotated[QueryExpander | None, Depends(get_expander)],
+    counters: CountersDep,
 ) -> HrAnswer:
+    enforce_rate_limit(settings, counters, user)
+
     def policy(question: str, asker: User) -> Answer:
         return answer_question(
             question,
@@ -109,6 +116,7 @@ def ask_hr(
             writer,
             settings.retrieval_limit,
             expander,
+            settings.mask_answer_output,
         )
 
     try:
@@ -147,6 +155,7 @@ def ask_hr(
                 **usage_details(calls),
             ),
         )
+    account_tokens(settings, counters, db, user.tenant_id, calls)
     return answer
 
 
@@ -172,7 +181,9 @@ def create_ticket_route(
 @router.get("/api/tickets")
 def my_tickets(user: CurrentUser, db: DatabaseDep, catalog: CatalogDep) -> list[Ticket]:
     with db.tenant(user.tenant_id) as connection:
-        return tickets_for(connection, user.id, sorted(handler_departments(catalog, user)))
+        found = tickets_for(connection, user.id, sorted(handler_departments(catalog, user)))
+    audit_read(db, user, "ticket.list_viewed", "tickets", count=len(found))
+    return found
 
 
 @router.get("/api/tickets/{ticket_id}")
@@ -184,6 +195,7 @@ def ticket_detail(
         if ticket is None or not can_view(ticket, user, catalog):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy phiếu")
         events = ticket_events(connection, ticket_id)
+    audit_read(db, user, "ticket.viewed", f"ticket:{ticket_id}")
     return TicketDetail(ticket=ticket, events=tuple(events))
 
 

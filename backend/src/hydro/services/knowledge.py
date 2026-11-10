@@ -99,6 +99,23 @@ def context_message(question: str, context: Sequence[Chunk]) -> str:
     return "\n\n".join([*blocks, f"Câu hỏi: {question}"])
 
 
+def masked_answer(answer: Answer) -> Answer:
+    """The answer with personal data masked in statements and quotes (YC 6.5.3)."""
+    points = tuple(
+        point.model_copy(
+            update={
+                "text": mask_personal_data(point.text).text,
+                "citations": tuple(
+                    c.model_copy(update={"quote": mask_personal_data(c.quote).text})
+                    for c in point.citations
+                ),
+            }
+        )
+        for point in answer.points
+    )
+    return answer.model_copy(update={"points": points})
+
+
 def answer_question(
     question: str,
     user: User,
@@ -107,6 +124,7 @@ def answer_question(
     writer: AnswerWriter,
     limit: int,
     expander: QueryExpander | None = None,
+    mask_output: bool = True,
 ) -> Answer:
     scope = user_scope(user, role_groups)
     if not scope.groups:
@@ -123,4 +141,5 @@ def answer_question(
         raise PermissionError("Search returned chunks outside the user's scope")
     if not allowed:
         return no_information()
-    return verified_answer(writer.draft(masked, allowed), allowed)
+    answer = verified_answer(writer.draft(masked, allowed), allowed)
+    return masked_answer(answer) if mask_output else answer

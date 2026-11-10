@@ -4,6 +4,13 @@ hydro upload FILE --id QT-VH-01 --title "..." --group van_hanh --as admin1
 hydro approve QT-VH-01 1 --as lead1          # runs ingestion inline
 hydro verify-audit
 hydro evaluate eval/questions.json [--judge] [--yes]
+hydro report-template mau-bao-cao.xlsx
+hydro briefing [--day 2026-11-09] [--send]
+hydro reconcile bao-cao-thu-cong.xlsx --start 2026-11-01 --end 2026-11-30
+hydro backup /backups/2026-11-10        # database, vectors, files + manifest with SHA-256
+hydro restore-test /backups/2026-11-10  # restore into scratch copies, compare, clean up
+hydro restore /backups/2026-11-10 --yes # overwrite the current data
+hydro export-tenant default /export/default
 """
 
 import argparse
@@ -15,6 +22,8 @@ from decimal import Decimal
 from pathlib import Path
 
 from hydro.adapters.audit_log import record_event, tenant_records
+from hydro.adapters.backup import BackupError, backup, export_tenant, restore, restore_drill
+from hydro.adapters.conversion import ConversionFailed, to_pdf
 from hydro.adapters.database import Database
 from hydro.adapters.document_store import add_version, get_version, set_version_status
 from hydro.adapters.excel_reports import parse_report, report_template
@@ -35,6 +44,7 @@ from hydro.services.evaluation import summarize
 from hydro.workers.briefing import compute_briefing, report_day, run_daily_briefing
 from hydro.workers.evaluate import evaluate, load_questions
 from hydro.workers.tasks import run_ingestion
+from hydro.workers.zalo import build_assistant
 
 CALLS_PER_QUESTION = 4  # expansion + embedding + rerank + answer; the judge adds one more
 
@@ -55,9 +65,14 @@ def _upload(args: argparse.Namespace) -> None:
     classification = Classification(args.classification)
     check_upload(classification)
     data = Path(args.file).read_bytes()
-    read_pdf(data)
-    sha256 = hashlib.sha256(data).hexdigest()
-    FileStore(settings.storage_root).put(settings.tenant_id, sha256, data)
+    filename = Path(args.file).name
+    pdf = to_pdf(data, filename, settings)
+    read_pdf(pdf)
+    original_sha256 = hashlib.sha256(data).hexdigest()
+    sha256 = hashlib.sha256(pdf).hexdigest()
+    store = FileStore(settings.storage_root)
+    store.put(settings.tenant_id, original_sha256, data)
+    store.put(settings.tenant_id, sha256, pdf)
     with Database(settings).tenant(settings.tenant_id) as connection:
         version = add_version(
             connection,
@@ -67,9 +82,11 @@ def _upload(args: argparse.Namespace) -> None:
             args.group,
             classification,
             sha256,
-            Path(args.file).name,
+            filename,
             len(data),
             args.actor,
+            original_sha256,
+            filename,
         )
         record_event(
             connection,
@@ -118,13 +135,22 @@ def _verify_audit(_: argparse.Namespace) -> None:
 def _evaluate(args: argparse.Namespace) -> None:
     settings = get_settings()
     questions = load_questions(Path(args.questions).read_bytes())
-    calls = len(questions) * (CALLS_PER_QUESTION + (1 if args.judge else 0))
-    print(f"{len(questions)} câu hỏi, khoảng {calls} lượt gọi mô hình/embedding.")
+    hr_count = sum(1 for q in questions if q.assistant == "hr")
+    judge = 1 if args.judge else 0
+    # HR routing is one call; policy answers add the knowledge flow (counted as worst case).
+    policy = sum(1 for q in questions if q.assistant == "hr" and q.expected_kind == "policy")
+    knowledge = len(questions) - hr_count
+    calls = knowledge * (CALLS_PER_QUESTION + judge) + hr_count * (1 + judge)
+    calls += policy * CALLS_PER_QUESTION
+    print(
+        f"{len(questions)} câu hỏi ({hr_count} câu HR), khoảng {calls} lượt gọi mô hình/embedding."
+    )
     if not args.yes:
         print("Thêm --yes để chạy.")
         return
     chat = StructuredChat(settings)
     expander = GatewayQueryExpander(chat) if settings.query_expansion else None
+    hr_assistant = build_assistant(settings) if hr_count else None
     results = evaluate(
         questions,
         settings,
@@ -133,6 +159,7 @@ def _evaluate(args: argparse.Namespace) -> None:
         expander,
         chat if args.judge else None,
         args.page_tolerance,
+        hr_assistant,
     )
     summary = summarize(results)
     report = {
@@ -187,6 +214,30 @@ def _reconcile(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def _backup(args: argparse.Namespace) -> None:
+    manifest = backup(get_settings(), Path(args.target))
+    print(manifest.model_dump_json(indent=2))
+
+
+def _restore_test(args: argparse.Namespace) -> None:
+    result = restore_drill(get_settings(), Path(args.source))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if not result["tables_match"]:
+        raise SystemExit(1)
+
+
+def _restore(args: argparse.Namespace) -> None:
+    if not args.yes:
+        raise SystemExit("Khôi phục sẽ ghi đè dữ liệu hiện tại. Thêm --yes để xác nhận.")
+    manifest = restore(get_settings(), Path(args.source))
+    print(f"Đã khôi phục bản sao lưu lúc {manifest.created_at:%d/%m/%Y %H:%M} UTC.")
+
+
+def _export_tenant(args: argparse.Namespace) -> None:
+    counts = export_tenant(get_settings(), args.tenant, Path(args.target))
+    print(json.dumps(counts, ensure_ascii=False, indent=2))
+
+
 def main() -> None:
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser(prog="hydro")
@@ -237,8 +288,29 @@ def main() -> None:
     check.add_argument("--tolerance", default="1")
     check.set_defaults(handler=_reconcile)
 
+    save = commands.add_parser("backup", help="Sao lưu cơ sở dữ liệu, vector và tệp")
+    save.add_argument("target")
+    save.set_defaults(handler=_backup)
+
+    drill = commands.add_parser("restore-test", help="Thử khôi phục vào bản sao tạm và đối chiếu")
+    drill.add_argument("source")
+    drill.set_defaults(handler=_restore_test)
+
+    back = commands.add_parser("restore", help="Khôi phục đè lên dữ liệu hiện tại")
+    back.add_argument("source")
+    back.add_argument("--yes", action="store_true")
+    back.set_defaults(handler=_restore)
+
+    export = commands.add_parser("export-tenant", help="Xuất toàn bộ dữ liệu của một đơn vị")
+    export.add_argument("tenant")
+    export.add_argument("target")
+    export.set_defaults(handler=_export_tenant)
+
     args = parser.parse_args()
-    args.handler(args)
+    try:
+        args.handler(args)
+    except (BackupError, ConversionFailed, ValueError) as exc:
+        raise SystemExit(f"Lỗi: {exc}") from exc
 
 
 if __name__ == "__main__":

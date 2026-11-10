@@ -249,6 +249,37 @@ Mốc thời gian theo YC 9: PoC 02/11–25/12/2026, Cổng 1 cuối tháng 12, 
   - Câu hỏi HR tự xử lý, phiếu, bản tin đã gửi, lượt gọi AI và token.
 - [ ] Kho tệp MinIO: hiện dùng đĩa cục bộ, định địa chỉ theo băm nội dung.
 
+**Đối chiếu lại tài liệu yêu cầu (10/11/2026), đã bổ sung:**
+- [x] **Nhật ký mọi truy vấn dữ liệu (3.2.5).**
+  - Ghi cả các lần đọc: danh sách và trang tài liệu, bảng điều hành, chuỗi số liệu, tải tệp nguồn, phiếu, KPI.
+  - Không ghi được nhật ký thì không trả dữ liệu.
+- [x] **Giới hạn tần suất và cảnh báo chi phí (10.6).**
+  - Giới hạn theo người dùng: 10 câu/phút, 300 câu/ngày (Redis), áp dụng cho web và Zalo.
+  - Cộng dồn token theo ngày; vượt ngưỡng thì ghi `cost.threshold_exceeded` và gửi email cảnh báo một lần.
+- [x] **Quét mã độc mọi tệp tải lên (10.5).**
+  - Dùng clamd qua giao thức INSTREAM; có ClamAV trong compose.
+  - Tệp nhiễm bị từ chối và ghi nhật ký; khi máy quét bắt buộc mà chưa chạy thì không cho tải lên.
+- [x] **Nạp DOCX/XLSX/ảnh (6.5.1).**
+  - Chuyển sang PDF (LibreOffice cho tài liệu Office, Pillow cho ảnh và TIFF nhiều trang) để trích dẫn vẫn có số trang thật.
+  - Giữ tệp gốc (`original_sha256`, migration `0004`).
+- [x] **Che dữ liệu cá nhân ở đầu ra (6.5.3):** câu trả lời và đoạn trích (`HYDRO_MASK_ANSWER_OUTPUT`).
+- [x] **Sao lưu và phục hồi (6.4, 10.5, 5.6).**
+  - `hydro backup` (pg_dump, snapshot Qdrant, kho tệp, `manifest` kèm SHA-256); `hydro restore` (kiểm băm trước khi khôi phục).
+  - `hydro restore-test`: khôi phục vào bản sao tạm, đối chiếu số bản ghi, dọn sạch. Đã chạy thật: 10 bảng khớp, 117 vector, 4 tệp.
+  - `hydro export-tenant`: xuất dữ liệu trả Chủ đầu tư.
+- [x] **Chấm bộ câu HR (7.2).**
+  - `hydro evaluate` hỗ trợ `assistant: "hr"`, `expected_kind`, `expected_category`, `employee_id`.
+  - Bộ mẫu 3 câu: 3/3 đúng cách xử lý, 3 lượt gọi.
+- [ ] Chưa làm (ưu tiên trung bình):
+  - trạng thái tổ máy;
+  - báo cáo tuần và tháng;
+  - connector thủy văn;
+  - theo dõi thư mục tài liệu;
+  - phiếu từ tra cứu kỹ thuật;
+  - số liệu nền KPI;
+  - cấu hình bản tin trên giao diện;
+  - `/ready` và metrics.
+
 **Phân hệ 01 – Trợ lý tri thức:**
 - [x] Tải lên → phê duyệt 4 mắt (người duyệt khác người tải) → nạp nền bằng Celery → thu hồi (xóa khỏi chỉ mục ngay).
 - [x] Phiên bản mới thay hoàn toàn phiên bản cũ.

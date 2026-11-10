@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from hydro.adapters.audit_log import record_event
+from hydro.adapters.counters import RedisCounters
 from hydro.adapters.database import Database
 from hydro.adapters.delivery import EmailSender, ZaloSender
 from hydro.adapters.llm import LlmError, StructuredChat
@@ -30,6 +31,7 @@ from hydro.services.briefing import (
     month_start,
     with_commentary,
 )
+from hydro.workers.controls import account_tokens
 
 logger = logging.getLogger(__name__)
 PLANT_TIMEZONE = ZoneInfo("Asia/Ho_Chi_Minh")
@@ -81,6 +83,7 @@ def run_daily_briefing(
     chat = StructuredChat(settings) if settings.briefing_commentary else None
     with metered() as calls:
         briefing = compute_briefing(settings, db, tenant_id, day, chat)
+    account_tokens(settings, RedisCounters(settings.redis_url), db, tenant_id, calls)
     text = briefing_text(briefing)
     subject = f"Bản tin điều hành ngày {day:%d/%m/%Y}"
     deliveries = EmailSender(settings).send(subject, text, briefing_html(briefing))

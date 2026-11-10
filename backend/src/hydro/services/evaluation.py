@@ -4,6 +4,7 @@ import math
 from collections.abc import Sequence
 
 from hydro.models.evaluation import EvalQuestion, EvalResult, EvalSummary
+from hydro.models.hr import HrAnswer
 from hydro.models.knowledge import Answer
 
 JUDGE_INSTRUCTIONS = """Bạn chấm câu trả lời của trợ lý tra cứu tài liệu nhà máy thủy điện.
@@ -30,10 +31,32 @@ def source_hit(question: EvalQuestion, cited: Sequence[tuple[str, int]], toleran
     return False
 
 
+def handling_correct(question: EvalQuestion, answer: HrAnswer) -> bool:
+    """HR handling: the right route, and for tickets/hand-offs the right category."""
+    if question.expected_kind is None or answer.kind != question.expected_kind:
+        return False
+    if question.expected_category and answer.suggestion is not None:
+        return answer.suggestion.category == question.expected_category
+    return question.expected_category is None or answer.suggestion is not None
+
+
+def hr_judge_text(answer: HrAnswer) -> Answer:
+    """An HR answer seen as a plain answer for the content judge."""
+    if answer.knowledge is not None:
+        return answer.knowledge
+    return Answer(
+        status="answered",
+        message=answer.message,
+        points=(),
+    )
+
+
 def judge_message(question: EvalQuestion, answer: Answer) -> str:
     lines = [f"Câu hỏi: {question.question}", f"Đáp án tham chiếu: {question.reference_answer}"]
     if answer.status == "no_information":
         lines.append("Câu trả lời của trợ lý: (không có thông tin)")
+    elif not answer.points:
+        lines.append(f"Câu trả lời của trợ lý: {answer.message}")
     else:
         lines.append("Câu trả lời của trợ lý:")
         lines.extend(f"- {point.text}" for point in answer.points)
@@ -47,6 +70,7 @@ def summarize(results: Sequence[EvalResult]) -> EvalSummary:
     unanswerable = [r for r in results if r.refusal_correct is not None]
     judged = [r for r in results if r.judge_score is not None]
     answered = [r for r in results if r.status == "answered"]
+    hr = [r for r in results if r.handling_correct is not None]
     return EvalSummary(
         questions=len(results),
         answerable=len(answerable),
@@ -55,6 +79,8 @@ def summarize(results: Sequence[EvalResult]) -> EvalSummary:
         correct_refusals=sum(1 for r in unanswerable if r.refusal_correct),
         judged=len(judged),
         judge_correct=sum(1 for r in judged if r.judge_score == 2),
+        hr_questions=len(hr),
+        hr_handling_correct=sum(1 for r in hr if r.handling_correct),
         errors=sum(1 for r in results if r.status == "error"),
         with_citation=sum(1 for r in answered if r.cited),
         answered=len(answered),

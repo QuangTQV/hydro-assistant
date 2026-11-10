@@ -43,7 +43,12 @@ uv run hydro report-template mau-bao-cao.xlsx
 uv run hydro briefing --day 2026-11-09           # xem bản tin; --send để gửi
 uv run hydro reconcile bao-cao-thu-cong.xlsx --start 2026-11-01 --end 2026-11-30
 uv run hydro verify-audit
+uv run hydro backup /backups/2026-11-10          # CSDL + vector + tệp, manifest SHA-256
+uv run hydro restore-test /backups/2026-11-10    # thử khôi phục vào bản sao tạm rồi đối chiếu
+uv run hydro export-tenant default /export/default
 ```
+
+`hydro evaluate` chấm cả câu kỹ thuật lẫn câu HR (`"assistant": "hr"`, `"expected_kind"`), ví dụ trong `eval/sample-hr-questions.json`. Lệnh luôn báo trước số lượt gọi mô hình; thêm `--yes` thì mới chạy.
 
 ## Triển khai bằng container
 

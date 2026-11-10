@@ -11,12 +11,14 @@ from sqlalchemy import create_engine, text
 
 from hydro.adapters.attendance import AttendanceUnavailable, SqlAttendance
 from hydro.adapters.audit_log import events_between
+from hydro.adapters.counters import MemoryCounters
 from hydro.adapters.database import Database
 from hydro.api.app import create_app
 from hydro.api.auth import current_user
 from hydro.api.deps import (
     get_attendance,
     get_classifier,
+    get_counters,
     get_database,
     get_expander,
     get_hr_catalog,
@@ -34,6 +36,7 @@ def _client(database: Database, holder: dict[str, User]) -> TestClient:
     app.dependency_overrides[get_database] = lambda: database
     app.dependency_overrides[get_hr_catalog] = lambda: CATALOG
     app.dependency_overrides[current_user] = lambda: holder["user"]
+    app.dependency_overrides[get_counters] = MemoryCounters
     return TestClient(app)
 
 

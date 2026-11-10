@@ -18,7 +18,7 @@ _DOCUMENT_COLUMNS = (
 )
 _VERSION_COLUMNS = (
     "tenant_id, document_id, version, sha256, filename, size_bytes, status, uploaded_by, "
-    "approved_by, error"
+    "approved_by, error, original_sha256, original_filename"
 )
 
 
@@ -75,6 +75,8 @@ def add_version(
     filename: str,
     size_bytes: int,
     uploaded_by: str,
+    original_sha256: str | None = None,
+    original_filename: str | None = None,
 ) -> VersionRecord:
     """Create the document if new, then a pending version numbered after the latest one."""
     connection.execute(
@@ -101,8 +103,8 @@ def add_version(
     connection.execute(
         text(
             "INSERT INTO document_versions (tenant_id, document_id, version, sha256, filename, "
-            "size_bytes, status, uploaded_by) VALUES (:tenant, :id, :version, :sha, :filename, "
-            ":size, 'pending', :user)"
+            "size_bytes, status, uploaded_by, original_sha256, original_filename) VALUES (:tenant, "
+            ":id, :version, :sha, :filename, :size, 'pending', :user, :orig_sha, :orig_name)"
         ),
         {
             "tenant": tenant_id,
@@ -112,6 +114,8 @@ def add_version(
             "filename": filename,
             "size": size_bytes,
             "user": uploaded_by,
+            "orig_sha": original_sha256 or sha256,
+            "orig_name": original_filename or filename,
         },
     )
     created = get_version(connection, document_id, int(version))

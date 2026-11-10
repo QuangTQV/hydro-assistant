@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from hydro.adapters.audit_log import answer_owner, events_between, record_event
-from hydro.api.deps import CurrentUser, DatabaseDep, SettingsDep
+from hydro.api.deps import CurrentUser, DatabaseDep, SettingsDep, audit_read
 from hydro.models.audit import AuditEvent
 from hydro.models.kpi import KpiReport
 from hydro.services.kpi import kpi_report
@@ -55,4 +55,6 @@ def kpi(
     since = min(datetime.combine(start, time.min, UTC), now - timedelta(days=7))
     with db.tenant(user.tenant_id) as connection:
         events = events_between(connection, since, now + timedelta(seconds=1))
-    return kpi_report(events, start, end, now, settings.licensed_accounts)
+    report = kpi_report(events, start, end, now, settings.licensed_accounts)
+    audit_read(db, user, "kpi.viewed", "kpi", days=days)
+    return report

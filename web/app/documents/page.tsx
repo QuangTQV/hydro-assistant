@@ -70,7 +70,7 @@ export default function Documents() {
       {error && <p className="error">{error}</p>}
       {profile?.can_upload_documents && (
         <form className="card" onSubmit={submit}>
-          <h2>Tải tài liệu lên (PDF)</h2>
+          <h2>Tải tài liệu lên (PDF, DOCX, XLSX, ảnh scan)</h2>
           <p className="muted">
             Chỉ tải tài liệu đã được phân loại là được phép nạp. Tài liệu bí mật hoặc hạn chế không
             được đưa lên nền tảng.
@@ -102,7 +102,7 @@ export default function Documents() {
             </label>
           </div>
           <div className="row">
-            <input type="file" name="file" accept="application/pdf" required />
+            <input type="file" name="file" accept=".pdf,.docx,.doc,.xlsx,.xls,.png,.jpg,.jpeg,.tif,.tiff" required />
             <button type="submit">Tải lên</button>
           </div>
         </form>

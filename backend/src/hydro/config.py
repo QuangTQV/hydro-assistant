@@ -108,6 +108,30 @@ class Settings(BaseSettings):
     zalo_oa_secret: SecretStr = SecretStr("")
     zalo_link_code_minutes: int = Field(default=10, ge=1, le=60)
 
+    # Abuse and cost controls (YC 10.6): per-user request limits on AI endpoints and a daily
+    # token threshold per tenant that raises an alert once per day.
+    rate_limit_per_minute: int = Field(default=10, ge=1)
+    rate_limit_per_day: int = Field(default=300, ge=1)
+    daily_token_alert: int = Field(default=2_000_000, ge=1)
+    alert_email_recipients: list[str] = Field(default_factory=list)
+
+    # Malware scanning of every upload (YC 10.5) through clamd (INSTREAM). When required, uploads
+    # are refused while the scanner is unreachable.
+    clamav_host: str = ""
+    clamav_port: int = 3310
+    malware_scan_required: bool = True
+
+    # Mask personal data in answers as well as in questions (YC 6.5.3, 10.7).
+    mask_answer_output: bool = True
+
+    # Office documents are converted to PDF so every citation has a real page number.
+    office_convert_command: str = "soffice"
+    office_convert_timeout_seconds: float = Field(default=180.0, gt=0)
+
+    # Backups (YC 6.4 item 8): pg_dump/pg_restore must match the server major version.
+    pg_dump_command: str = "pg_dump"
+    pg_restore_command: str = "pg_restore"
+
     chunk_max_chars: int = Field(default=1800, ge=200)
     chunk_overlap_chars: int = Field(default=200, ge=0)
     query_expansion: bool = True

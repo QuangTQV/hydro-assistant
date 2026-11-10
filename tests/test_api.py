@@ -4,9 +4,10 @@ from contextlib import contextmanager
 import pytest
 from fastapi.testclient import TestClient
 
+from hydro.adapters.counters import MemoryCounters
 from hydro.api.app import create_app
 from hydro.api.auth import current_user
-from hydro.api.deps import get_database, get_expander, get_retriever, get_writer
+from hydro.api.deps import get_counters, get_database, get_expander, get_retriever, get_writer
 from hydro.config import Settings, get_settings
 from hydro.models.documents import Chunk
 from hydro.models.knowledge import AnswerDraft, RetrievedChunk, SearchScope
@@ -40,6 +41,7 @@ def _client(authenticated: bool) -> TestClient:
     app.dependency_overrides[get_writer] = _Writer
     app.dependency_overrides[get_expander] = lambda: None
     app.dependency_overrides[get_database] = _Database
+    app.dependency_overrides[get_counters] = MemoryCounters
     if authenticated:
         app.dependency_overrides[current_user] = lambda: user("truc_ca")
     return TestClient(app)
